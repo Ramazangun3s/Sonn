@@ -1,0 +1,142 @@
+# id_finder.py - Sadece Gizli Kanal ID'sini Bulur
+
+from pyrogram import Client, filters, errors
+import os
+import sys
+import asyncio
+import re
+
+# --- ⚠️ ÇEVRE DEĞİŞKENLERİNDEN BİLGİ ALIMI ⚠️ ---
+# API_ID ve API_HASH'ı terminalde export komutu ile ayarladığınızdan emin olun.
+
+try:
+    api_id_str = os.environ.get("API_ID")
+    api_hash_str = os.environ.get("API_HASH")
+    
+    if not api_id_str or not api_hash_str:
+        raise ValueError("API_ID veya API_HASH çevre değişkenleri ayarlanmadı.")
+        
+    API_ID = int(api_id_str)
+    API_HASH = api_hash_str
+    
+except (TypeError, ValueError) as e:
+    print("\n" + "="*60)
+    print("--- ❌ KRİTİK HATA: API BİLGİLERİ GEÇERSİZ ---")
+    print("Lütfen API_ID ve API_HASH'ı terminalde doğru ayarlayın.")
+    print("="*60 + "\n")
+    sys.exit(1)
+    
+SESSION_NAME = "my_id_session" 
+
+app = Client(
+    SESSION_NAME,
+    api_id=API_ID,
+    api_hash=API_HASH
+)
+
+# Güvenli kapatma için yardımcı fonksiyon
+async def safe_stop_client(client):
+    """Client'ı güvenli bir şekilde durdurur."""
+    await asyncio.sleep(1) 
+    await client.stop()
+
+# Sonucu terminale yazdıran fonksiyon
+def print_success(channel_id):
+    print("\n" * 2)
+    print("="*60)
+    print(f"✅ GİZLİ KANAL ID'Sİ BAŞARIYLA BULUNDU:")
+    print(f"   >>> {channel_id} <<<") 
+    print("="*60)
+    print("\n")
+
+@app.on_message(filters.me & filters.private)
+async def find_channel_id_by_link(client, message):
+    """
+    Kullanım: Kendi hesabınızdan (Saved Messages veya özel sohbet),
+    /findid [davet_linki] şeklinde gönderin. 
+    """
+    
+    parts = message.text.split()
+    
+    if parts[0].lower() == "/findid" and len(parts) == 2:
+        invite_link = parts[1].strip()
+        
+        # Linkten sadece TOKEN kısmını ayıklıyoruz
+        match = re.search(r'(?:t\.me/joinchat/|telegram\.me/joinchat/|t\.me/|\+)([a-zA-Z0-9_-]+)', invite_link)
+        
+        if match:
+            # Davet tokenını doğrudan alıyoruz
+            invite_token = match.group(1) 
+            print(f"\n[INFO] Davet tokenı ile ID aranıyor: {invite_token}")
+        else:
+            print("[HATA] Geçersiz davet linki formatı. Lütfen tam linki kullanın (ör: https://t.me/joinchat/...).")
+            asyncio.create_task(safe_stop_client(client))
+            return
+
+
+        try:
+            # 1. Kanala katılmayı deniyoruz (Pyrogram tokenı kabul eder)
+            chat_info = await client.join_chat(invite_token)
+            channel_id = chat_info.id
+            
+            # Başarılıysa ID'yi yazdır
+            print_success(channel_id)
+            
+            # Kanaldan ayrıl
+            try:
+                print(f"[INFO] Kanaldan ayrılınıyor...")
+                await client.leave_chat(channel_id) 
+            except Exception:
+                pass 
+
+        except errors.UserAlreadyParticipant as e:
+            # 2. Kullanıcı ZATEN katılımcıysa, ID'yi başka bir yöntemle almaya çalışalım
+            print("[UYARI] Zaten katılımcısınız. ID'yi almak için mevcut chat'leri kontrol ediliyor.")
+            
+            try:
+                # Kanala zaten katıldığınız için, get_chat ile token'ı kullanmayı denemek yerine,
+                # Davet linkini Telegram'ın kendi formatında resolve etmeyi deniyoruz.
+                chat_info = await client.invoke(
+                    # Bu, Telegram API'sine davet linki token'ını çözmesi için doğrudan talimat verir.
+                    # Bu genellikle en sağlam yöntemdir.
+                    # Pyrogram'ın dahili bir fonksiyonu olan resolve_peer yerine raw çağrı yapıyoruz.
+                    getattr(
+                        errors,
+                        "CheckChatInvite"
+                    )(invite_token)
+                )
+                # Buradan gelen nesneden channel_id'yi almayı deniyoruz
+                # Gelen nesnenin yapısı değişebileceği için bu kısmı atlayıp başka bir yöntem deneyelim:
+
+                # En iyi yöntem: get_chat'i kanalın kendisini referans alarak kullanmak.
+                # join_chat başarılı olamadığı için token'ı kullanıyoruz:
+                try:
+                    chat_info = await client.join_chat(invite_token) 
+                    channel_id = chat_info.id
+                    print_success(channel_id)
+                except Exception as final_e:
+                    # En son çare: Hata mesajında yer alan chat ID'yi yakalamaya çalışıyoruz (çözüm yolu değil, ancak gösterilebilir)
+                    if "CHANNEL_ID" in str(final_e):
+                        # ...
+                        pass
+                    else:
+                        print(f"\n[HATA] ID alınırken beklenmeyen hata oluştu: {final_e}")
+                        print("[NOT] Lütfen gizli kanala bir mesaj gönderip tekrar deneyin veya davet linkini kontrol edin.")
+
+            except Exception as inner_e:
+                 print(f"\n[HATA] ID alınırken beklenmeyen hata oluştu: {inner_e}")
+                 print("[NOT] Lütfen Telegram uygulamasından bu kanala bir mesaj gönderip tekrar deneyin.")
+
+        except Exception as e:
+            # Diğer hatalar (Yanlış Link, Banned vb.)
+            print(f"\n[HATA] Kanal ID'si bulunamadı veya katılamadı: {e}")
+            
+        finally:
+            # Hata olsun veya olmasın, uygulamayı kapat
+            asyncio.create_task(safe_stop_client(client))
+
+
+if __name__ == "__main__":
+    print("\n[INFO] ID Bulucu başlatılıyor ve Telegram bağlantısı bekleniyor...")
+    app.run()
+
